@@ -58,6 +58,8 @@ monta en el contenedor como solo lectura. Puedes cambiar su ruta con
 `MONITOR_SIGNAL_DB` y el intervalo con `signals.poll_interval_seconds` en
 `config.yaml`. Las suscripciones se conservan hasta `/unsubscribe`, `/logout` o
 el reinicio del monitor.
+Los avisos y `/subscribe-test` muestran dinámicamente todas las columnas de la
+fila; los valores que contienen JSON válido se expanden en un árbol legible.
 
 El comando de IP necesita conectividad HTTPS saliente hacia `api.ipify.org`. El
 bot usa long polling de Telegram, por lo que no publica un puerto entrante.

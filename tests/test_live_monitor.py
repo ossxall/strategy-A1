@@ -142,14 +142,17 @@ def test_signal_notification_formats_signal_details():
             "reason": "cruce de tendencia",
             "price": 123.45,
             "created_at": "2026-11-29T10:00:00Z",
+            "new_attribute": {"nested": ["value", 2]},
         }
     )
 
-    assert "🔔 Nuevo evento · OPEN LONG" in message
-    assert "Símbolo: BTCUSDT" in message
-    assert "Precio: 123.45" in message
-    assert "Motivo: cruce de tendencia" in message
-    assert "ID: 7" in message
+    assert "🔔 Nuevo evento · signal.db" in message
+    assert '"symbol": "BTCUSDT"' in message
+    assert '"price": 123.45' in message
+    assert '"reason": "cruce de tendencia"' in message
+    assert '"new_attribute" · objeto (1 campo)' in message
+    assert '"nested" · lista (2 elementos)' in message
+    assert '[0]: "value"' in message
 
 
 def test_read_latest_signal_returns_highest_id_and_formats_html(tmp_path):
@@ -170,7 +173,9 @@ def test_read_latest_signal_returns_highest_id_and_formats_html(tmp_path):
                 side TEXT,
                 reason TEXT,
                 price REAL,
-                created_at TEXT
+                created_at TEXT,
+                custom_info TEXT,
+                payload TEXT
             )
             """
         )
@@ -178,14 +183,21 @@ def test_read_latest_signal_returns_highest_id_and_formats_html(tmp_path):
             """
             INSERT INTO signals (
                 id, symbol, interval, timeframe, bar_time, signal_time,
-                event, action, signal, side, reason, price, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                event, action, signal, side, reason, price, created_at,
+                custom_info, payload
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             [
-                (1, "BTCUSDT", "1m", "30min", 1, 1, "ENTRY", "OPEN",
-                 "LONG", "LONG", "anterior", 100, "antes"),
-                (2, "<ETH>", "5m", "30min", 2, 2, "EXIT", "CLOSE",
-                 "SHORT", "SHORT", "salida", 200, "ahora"),
+                (
+                    1, "BTCUSDT", "1m", "30min", 1, 1, "ENTRY", "OPEN",
+                    "LONG", "LONG", "anterior", 100, "antes", "viejo",
+                    '{"legacy": {"mode": "test"}}',
+                ),
+                (
+                    2, "<ETH>", "5m", "30min", 2, 2, "EXIT", "CLOSE",
+                    "SHORT", "SHORT", "salida", 200, "ahora", "atributo nuevo",
+                    '{"nested": {"risk": 0.25}, "flags": ["x", "y"]}',
+                ),
             ],
         )
 
@@ -194,11 +206,13 @@ def test_read_latest_signal_returns_highest_id_and_formats_html(tmp_path):
     assert latest["id"] == 2
 
     message = bot.format_latest_signal(latest)
-    assert "🔔 <b>Última señal</b>" in message
-    assert "&lt;ETH&gt;" in message
-    assert "<b>Evento:</b> EXIT" in message
-    assert "<b>Acción:</b> CLOSE" in message
-    assert "<code>2</code>" in message
+    assert "🔔 Último evento · signal.db" in message
+    assert '"symbol": "<ETH>"' in message
+    assert '"event": "EXIT"' in message
+    assert '"action": "CLOSE"' in message
+    assert '"custom_info": "atributo nuevo"' in message
+    assert '"payload" · objeto (2 campos)' in message
+    assert '"risk": 0.25' in message
 
 
 def test_status_template_adapts_to_arbitrary_nested_json():

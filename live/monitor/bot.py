@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import hmac
-import html
 import ipaddress
 import json
 import logging
@@ -278,8 +277,7 @@ class SignalDBMonitor:
 
             cursor = connection.execute(
                 """
-                SELECT id, symbol, interval, timeframe, bar_time, signal_time,
-                       event, action, signal, side, reason, price, created_at
+                SELECT *
                 FROM signals
                 WHERE id > ?
                 ORDER BY id
@@ -307,8 +305,7 @@ def read_latest_signal(path: Path) -> dict[str, Any] | None:
             return None
         cursor = connection.execute(
             """
-            SELECT id, symbol, interval, timeframe, bar_time, signal_time,
-                   event, action, signal, side, reason, price, created_at
+            SELECT *
             FROM signals
             ORDER BY id DESC
             LIMIT 1
@@ -317,63 +314,39 @@ def read_latest_signal(path: Path) -> dict[str, Any] | None:
         row = cursor.fetchone()
         if row is None:
             return None
-        return dict(zip((column[0] for column in cursor.description), row))
+        return _normalize_signal_attributes(
+            dict(zip((column[0] for column in cursor.description), row))
+        )
+
+
+def _normalize_signal_attributes(signal: dict[str, Any]) -> dict[str, Any]:
+    """Hace representables los valores SQLite y expande columnas JSON conocidas."""
+    normalized: dict[str, Any] = {}
+    for name, value in signal.items():
+        if isinstance(value, bytes):
+            value = value.decode("utf-8", errors="replace")
+        if isinstance(value, str) and value.lstrip().startswith(("{", "[")):
+            try:
+                value = json.loads(value)
+            except json.JSONDecodeError:
+                pass
+        normalized[str(name)] = value
+    return normalized
 
 
 def format_signal_notification(signal: dict[str, Any]) -> str:
-    """Formatea una señal nueva para Telegram sin incluir el payload interno."""
-    action = str(signal.get("action") or signal.get("event") or "SEÑAL")
-    direction = signal.get("signal") or signal.get("side")
-    title = f"🔔 Nuevo evento · {action}"
-    if direction:
-        title += f" {direction}"
-
-    lines = [
-        title,
-        f"Símbolo: {signal.get('symbol') or '—'}",
-        (
-            f"Intervalo / timeframe: {signal.get('interval') or '—'} / "
-            f"{signal.get('timeframe') or '—'}"
-        ),
-        f"Evento: {signal.get('event') or '—'}",
-    ]
-    if signal.get("price") is not None:
-        lines.append(f"Precio: {signal['price']}")
-    if signal.get("reason"):
-        lines.append(f"Motivo: {str(signal['reason'])[:500]}")
-    if signal.get("created_at"):
-        lines.append(f"Creada: {signal['created_at']}")
-    lines.append(f"ID: {signal.get('id', '—')}")
-    return "\n".join(lines)
+    """Representa todos los atributos de una señal, sin asumir su estructura."""
+    attributes = _normalize_signal_attributes(signal)
+    return "\n".join(
+        ["🔔 Nuevo evento · signal.db", render_json_tree(attributes)]
+    )
 
 
 def format_latest_signal(signal: dict[str, Any]) -> str:
-    """Presenta la última señal con un diseño HTML compacto para Telegram."""
-    symbol = html.escape(str(signal.get("symbol") or "—"))
-    interval = html.escape(str(signal.get("interval") or "—"))
-    timeframe = html.escape(str(signal.get("timeframe") or "—"))
-    event = html.escape(str(signal.get("event") or "—"))
-    action = html.escape(str(signal.get("action") or "—"))
-    direction = html.escape(str(signal.get("signal") or signal.get("side") or "—"))
-    reason = html.escape(str(signal.get("reason") or "—")[:500])
-    created_at = html.escape(str(signal.get("created_at") or "—"))
-    price = html.escape(str(signal.get("price") or "—"))
-    signal_id = html.escape(str(signal.get("id") or "—"))
-
+    """Presenta todos los campos de la última señal con un árbol JSON legible."""
+    attributes = _normalize_signal_attributes(signal)
     return "\n".join(
-        [
-            "🔔 <b>Última señal</b>",
-            "━━━━━━━━━━━━━━━━━━",
-            f"🪙 <b>{symbol}</b> · {interval}",
-            f"🧭 <b>Dirección:</b> {direction}",
-            f"⚡ <b>Acción:</b> {action}",
-            f"📌 <b>Evento:</b> {event}",
-            f"⏱ <b>Timeframe:</b> {timeframe}",
-            f"💰 <b>Precio:</b> {price}",
-            f"📝 <b>Motivo:</b> {reason}",
-            f"🕒 <b>Creada:</b> {created_at}",
-            f"🆔 <b>ID:</b> <code>{signal_id}</code>",
-        ]
+        ["🔔 Último evento · signal.db", render_json_tree(attributes)]
     )
 
 
@@ -547,6 +520,8 @@ def create_dispatcher(config: MonitorConfig, subscribers: set[int] | None = None
         if not is_authenticated(message):
             await message.answer("Primero autentícate con /auth <contraseña>.")
             return
+        await message.answer("⏳ Esperando 5 segundos antes de consultar signal.db…")
+        await asyncio.sleep(5)
         try:
             latest_signal = await asyncio.to_thread(
                 read_latest_signal, config.signal_db
@@ -558,10 +533,10 @@ def create_dispatcher(config: MonitorConfig, subscribers: set[int] | None = None
         if latest_signal is None:
             await message.answer("Todavía no hay señales en signal.db.")
             return
-        await message.answer(
-            format_latest_signal(latest_signal),
-            parse_mode="HTML",
-        )
+        for page in paginate_message(
+            format_latest_signal(latest_signal), config.max_message_chars
+        ):
+            await message.answer(page)
 
     @router.message(Command("status"))
     async def show_status(message: Message, command: CommandObject) -> None:
