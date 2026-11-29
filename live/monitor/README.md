@@ -44,8 +44,20 @@ Comandos:
 - `/status executor` consulta el endpoint del executor.
 - `/status all` consulta todos los endpoints.
 - `/status ip` consulta por HTTPS la IP pública de salida del VPS.
+- `/subscribe` activa avisos de todos los eventos nuevos registrados en `signal.db`.
+- `/unsubscribe` desactiva esos avisos.
+- `/subscribe-test` muestra la señal más reciente de `signal.db`.
 - `/logout` cierra la sesión autenticada.
 - `/help` muestra los comandos disponibles.
+
+Para suscribirte, autentícate en un chat privado con `/auth <contraseña>` y
+envía `/subscribe`. El monitor sondea la tabla `signals` de `signal.db` cada
+cinco segundos por defecto y avisa de cada fila nueva, sin filtrar por tipo de
+evento; no reenvía las que ya existían al iniciar el monitor. La base de datos se
+monta en el contenedor como solo lectura. Puedes cambiar su ruta con
+`MONITOR_SIGNAL_DB` y el intervalo con `signals.poll_interval_seconds` en
+`config.yaml`. Las suscripciones se conservan hasta `/unsubscribe`, `/logout` o
+el reinicio del monitor.
 
 El comando de IP necesita conectividad HTTPS saliente hacia `api.ipify.org`. El
 bot usa long polling de Telegram, por lo que no publica un puerto entrante.

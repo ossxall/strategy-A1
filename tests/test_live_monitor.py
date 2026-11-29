@@ -1,4 +1,5 @@
 import io
+import sqlite3
 from pathlib import Path
 
 from live.monitor import bot, config
@@ -9,11 +10,14 @@ MONITOR_CONFIG = Path(__file__).resolve().parents[1] / "live/monitor/config.yaml
 def test_monitor_config_loads_health_endpoints(monkeypatch):
     monkeypatch.setenv("MONITOR_TELEGRAM_BOT_TOKEN", "test-token")
     monkeypatch.setenv("MONITOR_PASSWORD", "test-password")
+    monkeypatch.setenv("MONITOR_SIGNAL_DB", "/tmp/signal.db")
 
     loaded = config.load_config(MONITOR_CONFIG)
 
     assert loaded.token == "test-token"
     assert loaded.password == "test-password"
+    assert loaded.signal_db == Path("/tmp/signal.db")
+    assert loaded.signal_poll_interval_seconds == 5
     assert set(loaded.services) == {"feed", "bot", "executor"}
     assert all(
         service.url.startswith(("http://", "https://"))
@@ -65,6 +69,136 @@ def test_monitor_url_environment_variable_overrides_yaml(monkeypatch):
 def test_auth_password_comparison_supports_unicode_and_rejects_mismatch():
     assert bot.verify_password("clave-segura-ñ", "clave-segura-ñ")
     assert not bot.verify_password("clave-incorrecta", "clave-segura-ñ")
+
+
+def test_signal_db_monitor_only_returns_signals_added_after_initial_scan(tmp_path):
+    path = tmp_path / "signal.db"
+    with sqlite3.connect(path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE signals (
+                id INTEGER PRIMARY KEY,
+                symbol TEXT,
+                interval TEXT,
+                timeframe TEXT,
+                bar_time INTEGER,
+                signal_time INTEGER,
+                event TEXT,
+                action TEXT,
+                signal TEXT,
+                side TEXT,
+                reason TEXT,
+                price REAL,
+                created_at TEXT
+            )
+            """
+        )
+        connection.execute(
+            """
+            INSERT INTO signals (
+                id, symbol, interval, timeframe, bar_time, signal_time,
+                event, action, signal, side, reason, price, created_at
+            ) VALUES (1, 'BTCUSDT', '1m', '30min', 1, 1, 'ENTRY', 'OPEN',
+                      'LONG', 'LONG', 'anterior', 100, 'antes')
+            """
+        )
+
+    monitor = bot.SignalDBMonitor(path)
+    assert monitor.read_new_signals() == []
+
+    with sqlite3.connect(path) as connection:
+        connection.execute(
+            """
+            INSERT INTO signals (
+                id, symbol, interval, timeframe, bar_time, signal_time,
+                event, action, signal, side, reason, price, created_at
+            ) VALUES
+                (2, 'ETHUSDT', '5m', '30min', 2, 2, 'ENTRY', 'OPEN',
+                 'SHORT', 'SHORT', 'nueva', 200, 'ahora'),
+                (3, 'ETHUSDT', '5m', '30min', 3, 3, 'EXIT', 'PARTIAL_CLOSE',
+                 'SHORT', 'SHORT', 'salida parcial', 190, 'después')
+            """
+        )
+
+    added = monitor.read_new_signals()
+    assert len(added) == 2
+    assert added[0]["symbol"] == "ETHUSDT"
+    assert added[0]["action"] == "OPEN"
+    assert added[1]["event"] == "EXIT"
+    assert added[1]["action"] == "PARTIAL_CLOSE"
+    assert monitor.read_new_signals() == []
+
+
+def test_signal_notification_formats_signal_details():
+    message = bot.format_signal_notification(
+        {
+            "id": 7,
+            "symbol": "BTCUSDT",
+            "interval": "1m",
+            "timeframe": "30min",
+            "event": "ENTRY",
+            "action": "OPEN",
+            "signal": "LONG",
+            "reason": "cruce de tendencia",
+            "price": 123.45,
+            "created_at": "2026-11-29T10:00:00Z",
+        }
+    )
+
+    assert "🔔 Nuevo evento · OPEN LONG" in message
+    assert "Símbolo: BTCUSDT" in message
+    assert "Precio: 123.45" in message
+    assert "Motivo: cruce de tendencia" in message
+    assert "ID: 7" in message
+
+
+def test_read_latest_signal_returns_highest_id_and_formats_html(tmp_path):
+    path = tmp_path / "signal.db"
+    with sqlite3.connect(path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE signals (
+                id INTEGER PRIMARY KEY,
+                symbol TEXT,
+                interval TEXT,
+                timeframe TEXT,
+                bar_time INTEGER,
+                signal_time INTEGER,
+                event TEXT,
+                action TEXT,
+                signal TEXT,
+                side TEXT,
+                reason TEXT,
+                price REAL,
+                created_at TEXT
+            )
+            """
+        )
+        connection.executemany(
+            """
+            INSERT INTO signals (
+                id, symbol, interval, timeframe, bar_time, signal_time,
+                event, action, signal, side, reason, price, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                (1, "BTCUSDT", "1m", "30min", 1, 1, "ENTRY", "OPEN",
+                 "LONG", "LONG", "anterior", 100, "antes"),
+                (2, "<ETH>", "5m", "30min", 2, 2, "EXIT", "CLOSE",
+                 "SHORT", "SHORT", "salida", 200, "ahora"),
+            ],
+        )
+
+    latest = bot.read_latest_signal(path)
+    assert latest is not None
+    assert latest["id"] == 2
+
+    message = bot.format_latest_signal(latest)
+    assert "🔔 <b>Última señal</b>" in message
+    assert "&lt;ETH&gt;" in message
+    assert "<b>Evento:</b> EXIT" in message
+    assert "<b>Acción:</b> CLOSE" in message
+    assert "<code>2</code>" in message
 
 
 def test_status_template_adapts_to_arbitrary_nested_json():

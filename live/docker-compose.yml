@@ -162,12 +162,14 @@ services:
     profiles: ["production", "monitor"]
     command: ["python", "-m", "monitor"]
     volumes:
+      - ./data:/data:ro
       - ./monitor/config.yaml:/app/monitor/config.yaml:ro
     environment:
       APP_ENV: ${APP_ENV:-dev}
       # El teardown no debe exigir secretos; monitor/config.py los valida al arrancar.
       MONITOR_TELEGRAM_BOT_TOKEN: ${MONITOR_TELEGRAM_BOT_TOKEN:-}
       MONITOR_PASSWORD: ${MONITOR_PASSWORD:-}
+      MONITOR_SIGNAL_DB: ${MONITOR_SIGNAL_DB:-/data/signal.db}
       MONITOR_FEED_URL: ${MONITOR_FEED_URL:-http://feed:8787/live/feed/health}
       MONITOR_BOT_URL: ${MONITOR_BOT_URL:-http://bot:8080/live/bot/health}
       MONITOR_EXECUTOR_URL: ${MONITOR_EXECUTOR_URL:-http://executor:8081/live/bot/execution/status}

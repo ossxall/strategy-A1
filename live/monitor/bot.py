@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import hmac
+import html
 import ipaddress
 import json
 import logging
+import sqlite3
 from dataclasses import dataclass
 from http import HTTPStatus
+from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
@@ -247,6 +250,169 @@ def format_result(service: str, url: str, result: CheckResult) -> str:
     return "\n".join(lines)
 
 
+class SignalDBMonitor:
+    """Lee en solo lectura las nuevas filas de ``signals``."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        self.last_seen_id: int | None = None
+
+    def read_new_signals(self) -> list[dict[str, Any]]:
+        if not self.path.is_file():
+            return []
+
+        database_uri = f"{self.path.resolve().as_uri()}?mode=ro"
+        with sqlite3.connect(database_uri, uri=True, timeout=1) as connection:
+            exists = connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'signals'"
+            ).fetchone()
+            if exists is None:
+                return []
+
+            max_id = connection.execute("SELECT MAX(id) FROM signals").fetchone()[0]
+            current_max_id = int(max_id or 0)
+            if self.last_seen_id is None or current_max_id < self.last_seen_id:
+                # No reenviar el historial al iniciar ni tras recrear la base.
+                self.last_seen_id = current_max_id
+                return []
+
+            cursor = connection.execute(
+                """
+                SELECT id, symbol, interval, timeframe, bar_time, signal_time,
+                       event, action, signal, side, reason, price, created_at
+                FROM signals
+                WHERE id > ?
+                ORDER BY id
+                """,
+                (self.last_seen_id,),
+            )
+            names = [column[0] for column in cursor.description]
+            rows = [dict(zip(names, row)) for row in cursor.fetchall()]
+            if rows:
+                self.last_seen_id = int(rows[-1]["id"])
+            return rows
+
+
+def read_latest_signal(path: Path) -> dict[str, Any] | None:
+    """Devuelve la última fila de ``signals`` sin abrir la base para escritura."""
+    if not path.is_file():
+        return None
+
+    database_uri = f"{path.resolve().as_uri()}?mode=ro"
+    with sqlite3.connect(database_uri, uri=True, timeout=1) as connection:
+        exists = connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'signals'"
+        ).fetchone()
+        if exists is None:
+            return None
+        cursor = connection.execute(
+            """
+            SELECT id, symbol, interval, timeframe, bar_time, signal_time,
+                   event, action, signal, side, reason, price, created_at
+            FROM signals
+            ORDER BY id DESC
+            LIMIT 1
+            """
+        )
+        row = cursor.fetchone()
+        if row is None:
+            return None
+        return dict(zip((column[0] for column in cursor.description), row))
+
+
+def format_signal_notification(signal: dict[str, Any]) -> str:
+    """Formatea una señal nueva para Telegram sin incluir el payload interno."""
+    action = str(signal.get("action") or signal.get("event") or "SEÑAL")
+    direction = signal.get("signal") or signal.get("side")
+    title = f"🔔 Nuevo evento · {action}"
+    if direction:
+        title += f" {direction}"
+
+    lines = [
+        title,
+        f"Símbolo: {signal.get('symbol') or '—'}",
+        (
+            f"Intervalo / timeframe: {signal.get('interval') or '—'} / "
+            f"{signal.get('timeframe') or '—'}"
+        ),
+        f"Evento: {signal.get('event') or '—'}",
+    ]
+    if signal.get("price") is not None:
+        lines.append(f"Precio: {signal['price']}")
+    if signal.get("reason"):
+        lines.append(f"Motivo: {str(signal['reason'])[:500]}")
+    if signal.get("created_at"):
+        lines.append(f"Creada: {signal['created_at']}")
+    lines.append(f"ID: {signal.get('id', '—')}")
+    return "\n".join(lines)
+
+
+def format_latest_signal(signal: dict[str, Any]) -> str:
+    """Presenta la última señal con un diseño HTML compacto para Telegram."""
+    symbol = html.escape(str(signal.get("symbol") or "—"))
+    interval = html.escape(str(signal.get("interval") or "—"))
+    timeframe = html.escape(str(signal.get("timeframe") or "—"))
+    event = html.escape(str(signal.get("event") or "—"))
+    action = html.escape(str(signal.get("action") or "—"))
+    direction = html.escape(str(signal.get("signal") or signal.get("side") or "—"))
+    reason = html.escape(str(signal.get("reason") or "—")[:500])
+    created_at = html.escape(str(signal.get("created_at") or "—"))
+    price = html.escape(str(signal.get("price") or "—"))
+    signal_id = html.escape(str(signal.get("id") or "—"))
+
+    return "\n".join(
+        [
+            "🔔 <b>Última señal</b>",
+            "━━━━━━━━━━━━━━━━━━",
+            f"🪙 <b>{symbol}</b> · {interval}",
+            f"🧭 <b>Dirección:</b> {direction}",
+            f"⚡ <b>Acción:</b> {action}",
+            f"📌 <b>Evento:</b> {event}",
+            f"⏱ <b>Timeframe:</b> {timeframe}",
+            f"💰 <b>Precio:</b> {price}",
+            f"📝 <b>Motivo:</b> {reason}",
+            f"🕒 <b>Creada:</b> {created_at}",
+            f"🆔 <b>ID:</b> <code>{signal_id}</code>",
+        ]
+    )
+
+
+async def watch_signal_changes(
+    bot: Any,
+    config: MonitorConfig,
+    subscribers: set[int],
+    stop_event: asyncio.Event,
+) -> None:
+    """Sondea signal.db y notifica filas nuevas a los usuarios suscritos."""
+    monitor = SignalDBMonitor(config.signal_db)
+    while not stop_event.is_set():
+        try:
+            new_signals = await asyncio.to_thread(monitor.read_new_signals)
+        except (OSError, sqlite3.Error):
+            logger.exception("No se pudo leer signal.db en %s", config.signal_db)
+            new_signals = []
+
+        for signal in new_signals:
+            notification = format_signal_notification(signal)
+            for user_id in tuple(subscribers):
+                try:
+                    for page in paginate_message(
+                        notification, config.max_message_chars
+                    ):
+                        await bot.send_message(chat_id=user_id, text=page)
+                except Exception:
+                    logger.exception(
+                        "No se pudo enviar una señal nueva al usuario %s", user_id
+                    )
+
+        try:
+            await asyncio.wait_for(
+                stop_event.wait(), timeout=config.signal_poll_interval_seconds
+            )
+        except asyncio.TimeoutError:
+            pass
+
+
 def _split_text(text: str, max_units: int) -> list[str]:
     """Divide texto sin perder caracteres y respetando el límite UTF-16."""
     if not text:
@@ -285,15 +451,16 @@ def paginate_message(text: str, max_chars: int = 3900) -> list[str]:
     ]
 
 
-def create_dispatcher(config: MonitorConfig):
+def create_dispatcher(config: MonitorConfig, subscribers: set[int] | None = None):
     """Crea handlers de aiogram; el módulo puede probarse sin importar aiogram."""
-    from aiogram import Dispatcher, Router
+    from aiogram import Dispatcher, F, Router
     from aiogram.filters import Command
     from aiogram.filters.command import CommandObject
     from aiogram.types import Message
 
     router = Router(name="live-monitor")
     authenticated_users: set[int] = set()
+    signal_subscribers = subscribers if subscribers is not None else set()
 
     def is_authenticated(message: Message) -> bool:
         user = message.from_user
@@ -307,7 +474,8 @@ def create_dispatcher(config: MonitorConfig):
             "Primero autentícate con /auth <contraseña>.\n"
             f"Comando: /status <servicio>\n"
             f"Servicios: {services}\n"
-            "También puedes usar /status all, /status ip y /logout."
+            "También puedes usar /status all, /status ip, /subscribe, "
+            "/unsubscribe, /subscribe-test y /logout."
         )
 
     @router.message(Command("auth"))
@@ -341,7 +509,59 @@ def create_dispatcher(config: MonitorConfig):
         user = message.from_user
         if user is not None:
             authenticated_users.discard(user.id)
+            signal_subscribers.discard(user.id)
         await message.answer("Sesión cerrada.")
+
+    @router.message(Command("subscribe"))
+    async def subscribe_to_signals(message: Message) -> None:
+        if message.chat.type != "private":
+            await message.answer("Por seguridad, usa el monitor en un chat privado.")
+            return
+        if not is_authenticated(message):
+            await message.answer("Primero autentícate con /auth <contraseña>.")
+            return
+        user = message.from_user
+        if user is None:
+            await message.answer("No se pudo identificar tu usuario de Telegram.")
+            return
+        signal_subscribers.add(user.id)
+        await message.answer(
+            "Suscripción activada. Te avisaré de todos los eventos nuevos "
+            "registrados en signal.db."
+        )
+
+    @router.message(Command("unsubscribe"))
+    async def unsubscribe_from_signals(message: Message) -> None:
+        user = message.from_user
+        if user is not None:
+            signal_subscribers.discard(user.id)
+        await message.answer("Suscripción a señales desactivada.")
+
+    @router.message(
+        F.text.regexp(r"^/subscribe-test(?:@[A-Za-z0-9_]+)?(?:\s|$)")
+    )
+    async def show_latest_signal(message: Message) -> None:
+        if message.chat.type != "private":
+            await message.answer("Por seguridad, usa el monitor en un chat privado.")
+            return
+        if not is_authenticated(message):
+            await message.answer("Primero autentícate con /auth <contraseña>.")
+            return
+        try:
+            latest_signal = await asyncio.to_thread(
+                read_latest_signal, config.signal_db
+            )
+        except (OSError, sqlite3.Error):
+            logger.exception("No se pudo leer la última señal de %s", config.signal_db)
+            await message.answer("No se pudo leer signal.db. Revisa los logs del monitor.")
+            return
+        if latest_signal is None:
+            await message.answer("Todavía no hay señales en signal.db.")
+            return
+        await message.answer(
+            format_latest_signal(latest_signal),
+            parse_mode="HTML",
+        )
 
     @router.message(Command("status"))
     async def show_status(message: Message, command: CommandObject) -> None:
@@ -423,11 +643,17 @@ async def run() -> None:
 
     config = load_config()
     bot = Bot(token=config.token)
-    dispatcher = create_dispatcher(config)
+    subscribers: set[int] = set()
+    dispatcher = create_dispatcher(config, subscribers)
+    stop_signal_monitor = asyncio.Event()
+    signal_monitor_task: asyncio.Task | None = None
     try:
         # Verifica las credenciales antes de iniciar el polling para poder dar
         # una instrucción útil si Telegram rechaza el token configurado.
         await bot.get_me()
+        signal_monitor_task = asyncio.create_task(
+            watch_signal_changes(bot, config, subscribers, stop_signal_monitor)
+        )
         await dispatcher.start_polling(
             bot,
             polling_timeout=config.polling_timeout_seconds,
@@ -440,4 +666,11 @@ async def run() -> None:
         )
         raise SystemExit(1) from None
     finally:
+        stop_signal_monitor.set()
+        if signal_monitor_task is not None:
+            signal_monitor_task.cancel()
+            try:
+                await signal_monitor_task
+            except asyncio.CancelledError:
+                pass
         await bot.session.close()

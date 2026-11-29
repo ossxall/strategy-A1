@@ -4,6 +4,11 @@ telegram:
   password_env: MONITOR_PASSWORD
   polling_timeout_seconds: 30
 
+signals:
+  path_env: MONITOR_SIGNAL_DB
+  path: data/signal.db
+  poll_interval_seconds: 5
+
 # Direcciones internas de Docker Compose. Para ejecutar fuera de Docker,
 # cambia "feed", "bot" y "executor" por 127.0.0.1.
 services:

@@ -24,6 +24,8 @@ class MonitorConfig:
     token: str
     password: str
     services: dict[str, ServiceEndpoint]
+    signal_db: Path
+    signal_poll_interval_seconds: float
     request_timeout_seconds: float
     max_response_bytes: int
     max_message_chars: int
@@ -112,10 +114,26 @@ def load_config(path: str | Path = DEFAULT_CONFIG_PATH) -> MonitorConfig:
     if not 1 <= polling_timeout <= 60:
         raise ValueError("telegram.polling_timeout_seconds debe estar entre 1 y 60")
 
+    signals = raw.get("signals", {})
+    if not isinstance(signals, dict):
+        raise TypeError("'signals' debe ser un objeto YAML")
+    signal_db_env = signals.get("path_env", "MONITOR_SIGNAL_DB")
+    signal_db_value = os.getenv(
+        str(signal_db_env), str(signals.get("path", "data/signal.db"))
+    ).strip()
+    if not signal_db_value:
+        raise ValueError(f"La ruta de signal.db ({signal_db_env}) no puede estar vacía")
+    signal_poll_interval = _positive_number(
+        signals.get("poll_interval_seconds", 5),
+        "signals.poll_interval_seconds",
+    )
+
     return MonitorConfig(
         token=token,
         password=password,
         services=services,
+        signal_db=Path(signal_db_value),
+        signal_poll_interval_seconds=signal_poll_interval,
         request_timeout_seconds=request_timeout,
         max_response_bytes=max_response_bytes,
         max_message_chars=max_message_chars,
