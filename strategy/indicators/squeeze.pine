@@ -1,0 +1,80 @@
+//@version=5
+indicator(
+     shorttitle="SQZMOM_LB",
+     title="Squeeze Momentum Indicator [LazyBear] + Divergences",
+     overlay=false,
+     max_lines_count=500
+)
+
+length = input.int(20, title="BB Length", minval=1)
+mult = input.float(2.0, title="BB MultFactor")
+lengthKC = input.int(20, title="KC Length", minval=1)
+multKC = input.float(1.5, title="KC MultFactor")
+useTrueRange = input.bool(true, title="Use TrueRange (KC)")
+pivotLeft = input.int(2, title="Bars to the left of the pivot", minval=1)
+pivotRight = input.int(2, title="Bars to the right of the pivot", minval=1)
+
+source = close
+basis = ta.sma(source, length)
+dev = mult * ta.stdev(source, length)
+upperBB = basis + dev
+lowerBB = basis - dev
+
+ma = ta.sma(source, lengthKC)
+range = useTrueRange ? ta.tr(true) : high - low
+rangema = ta.sma(range, lengthKC)
+upperKC = ma + rangema * multKC
+lowerKC = ma - rangema * multKC
+
+sqzOn = lowerBB > lowerKC and upperBB < upperKC
+sqzOff = lowerBB < lowerKC and upperBB > upperKC
+noSqz = not sqzOn and not sqzOff
+
+val = ta.linreg(
+     source - math.avg(
+         math.avg(ta.highest(high, lengthKC), ta.lowest(low, lengthKC)),
+         ta.sma(close, lengthKC)
+     ),
+     lengthKC,
+     0
+)
+
+pivotLow = ta.pivotlow(val, pivotLeft, pivotRight)
+pivotHigh = ta.pivothigh(val, pivotLeft, pivotRight)
+var float previousBullMomentum = na
+var float previousBullPrice = na
+var int previousBullBar = na
+var float previousBearMomentum = na
+var float previousBearPrice = na
+var int previousBearBar = na
+
+if not na(pivotLow)
+    currentPriceLow = low[pivotRight]
+    currentPivotBar = bar_index - pivotRight
+    if not na(previousBullMomentum) and currentPriceLow < previousBullPrice and pivotLow > previousBullMomentum
+        line.new(
+             x1=previousBullBar, y1=previousBullMomentum,
+             x2=currentPivotBar, y2=pivotLow,
+             xloc=xloc.bar_index, color=color.lime, width=2
+        )
+    previousBullMomentum := pivotLow
+    previousBullPrice := currentPriceLow
+    previousBullBar := currentPivotBar
+
+if not na(pivotHigh)
+    currentPriceHigh = high[pivotRight]
+    currentPivotBar = bar_index - pivotRight
+    if not na(previousBearMomentum) and currentPriceHigh > previousBearPrice and pivotHigh < previousBearMomentum
+        line.new(
+             x1=previousBearBar, y1=previousBearMomentum,
+             x2=currentPivotBar, y2=pivotHigh,
+             xloc=xloc.bar_index, color=color.red, width=2
+        )
+    previousBearMomentum := pivotHigh
+    previousBearPrice := currentPriceHigh
+    previousBearBar := currentPivotBar
+
+bcolor = val > 0 ? (val > nz(val[1]) ? color.lime : color.green) : (val < nz(val[1]) ? color.red : color.maroon)
+scolor = noSqz ? color.blue : sqzOn ? color.black : color.gray
+plot(val, color=bcolor, style=plot.style_histogram, linewidth=4)
+plot(0, color=scolor, style=plot.style_cross, linewidth=2)

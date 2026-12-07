@@ -42,6 +42,36 @@
       "name": "binance",
       "icon": "bitcoin",
       "url": "https://www.binance.com/en/futures/BTCUSDT"
+    },
+    {
+      "id": "tradingview",
+      "name": "TradingView",
+      "icon": "candlestick-chart",
+      "url": "https://es.tradingview.com/chart/WyA0MAdb/?symbol=BINANCE%3ABTCUSDT"
+    },
+    {
+      "id": "volume-profile-3d",
+      "name": "3D Volume Profile",
+      "icon": "bar-chart-3",
+      "url": "http://127.0.0.1:8050/"
+    },
+    {
+      "id": "absorption-3d",
+      "name": "3D Absorption Chart",
+      "icon": "activity",
+      "url": "http://127.0.0.1:8051/"
+    },
+    {
+      "id": "youtube",
+      "name": "Youtube",
+      "icon": "youtube",
+      "url": "https://www.youtube.com/watch?v=jkP1Sw7M2iU"
+    },
+    {
+      "id": "iq",
+      "name": "IQ",
+      "icon": "activity",
+      "url": "https://iqoption.com/traderoom"
     }
   ]
 }
